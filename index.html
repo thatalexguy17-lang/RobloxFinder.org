@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Roblox Player Lookup</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #0f172a;
+      --card: #111827;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --danger: #f87171;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+      background: radial-gradient(circle at top, #1e293b, var(--bg));
+      color: var(--text);
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+
+    .card {
+      width: min(680px, 100%);
+      background: color-mix(in oklab, var(--card) 86%, black);
+      border: 1px solid #334155;
+      border-radius: 14px;
+      padding: 24px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+
+    h1 { margin: 0 0 8px; font-size: clamp(1.4rem, 2.8vw, 2rem); }
+    p { margin-top: 0; color: var(--muted); }
+
+    .row { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+
+    input, button {
+      border-radius: 10px;
+      border: 1px solid #475569;
+      font-size: 1rem;
+      padding: 12px 14px;
+    }
+
+    input { flex: 1; min-width: 220px; background: #0b1221; color: var(--text); }
+
+    button {
+      background: linear-gradient(135deg, #0891b2, #0e7490);
+      color: white;
+      cursor: pointer;
+      font-weight: 600;
+      min-width: 150px;
+    }
+
+    button:disabled { opacity: 0.6; cursor: wait; }
+
+    .result {
+      background: #0b1221;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 14px;
+      line-height: 1.6;
+    }
+
+    .label { color: var(--muted); }
+    .error { color: var(--danger); }
+    .small { font-size: 0.9rem; color: var(--muted); margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Roblox Join Date + Last Seen</h1>
+    <p>Type a Roblox username to look up when they joined and when they were last seen online.</p>
+
+    <div class="row">
+      <input id="username" type="text" placeholder="Enter Roblox username" maxlength="20" />
+      <button id="lookup">Get Player Info</button>
+    </div>
+
+    <section id="result" class="result" aria-live="polite">
+      Enter a username and click <strong>Get Player Info</strong>.
+    </section>
+
+    <div class="small">
+      Uses CORS-safe GET endpoints to reduce browser blocking from preflight requests.
+    </div>
+  </main>
+
+  <script>
+    const input = document.getElementById('username');
+    const button = document.getElementById('lookup');
+    const result = document.getElementById('result');
+
+    const fmt = (value) => {
+      if (!value) return 'Not available';
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+    };
+
+    async function fetchJson(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Request failed (${res.status})`);
+      return res.json();
+    }
+
+    async function getUserIdByUsername(username) {
+      const encoded = encodeURIComponent(username);
+      const endpoints = [
+        {
+          url: `https://api.roproxy.com/users/get-by-username?username=${encoded}`,
+          extractor: (data) => data?.Id || data?.id
+        },
+        {
+          url: `https://users.roproxy.com/v1/users/search?keyword=${encoded}&limit=10`,
+          extractor: (data) => {
+            const match = (data?.data || []).find((u) => (u?.name || '').toLowerCase() === username.toLowerCase());
+            return match?.id;
+          }
+        }
+      ];
+
+      for (const endpoint of endpoints) {
+        try {
+          const data = await fetchJson(endpoint.url);
+          const userId = endpoint.extractor(data);
+          if (userId) return userId;
+        } catch {
+          // Try fallback endpoint.
+        }
+      }
+
+      throw new Error('Username not found or blocked by CORS/network policy.');
+    }
+
+    async function getUserProfile(userId) {
+      return fetchJson(`https://users.roproxy.com/v1/users/${userId}`);
+    }
+
+    async function getLastSeen(userId) {
+      const endpoints = [
+        {
+          url: `https://api.roproxy.com/users/${userId}/onlinestatus`,
+          extractor: (json) => json?.LastOnline || json?.lastOnline
+        },
+        {
+          url: `https://www.roblox.com/users/${userId}/profile`,
+          extractor: () => null
+        }
+      ];
+
+      for (const endpoint of endpoints) {
+        try {
+          const data = await fetchJson(endpoint.url);
+          const value = endpoint.extractor(data);
+          if (value) return value;
+        } catch {
+          // Ignore and try next endpoint.
+        }
+      }
+
+      return null;
+    }
+
+    async function lookup() {
+      const username = input.value.trim();
+      if (!username) {
+        result.innerHTML = '<span class="error">Please enter a username.</span>';
+        return;
+      }
+
+      button.disabled = true;
+      result.textContent = 'Looking up player info...';
+
+      try {
+        const userId = await getUserIdByUsername(username);
+        const [profile, lastSeen] = await Promise.all([getUserProfile(userId), getLastSeen(userId)]);
+
+        result.innerHTML = `
+          <div><span class="label">Username:</span> <strong>${profile.name || username}</strong></div>
+          <div><span class="label">Display Name:</span> ${profile.displayName || 'Not available'}</div>
+          <div><span class="label">User ID:</span> ${profile.id || userId}</div>
+          <div><span class="label">Joined:</span> ${fmt(profile.created)}</div>
+          <div><span class="label">Last Seen Online:</span> ${fmt(lastSeen)}</div>
+        `;
+      } catch (error) {
+        const message = error instanceof TypeError
+          ? 'Network/CORS error in browser. Try disabling conflicting service worker or use a different local port.'
+          : (error.message || 'Something went wrong.');
+        result.innerHTML = `<span class="error">${message}</span>`;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    button.addEventListener('click', lookup);
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') lookup();
+    });
+  </script>
+</body>
+</html>
